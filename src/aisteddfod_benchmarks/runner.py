@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import threading
+import time
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from dataclasses import asdict
 from datetime import datetime, timezone
@@ -14,6 +16,24 @@ from .scoring import score_prediction
 from .storage import Storage
 
 
+class _RateLimiter:
+    def __init__(self, rpm: float) -> None:
+        if rpm <= 0:
+            raise ValueError("Rhaid i'r terfyn ceisiadau fod yn fwy na sero")
+        self._interval = 60.0 / rpm
+        self._lock = threading.Lock()
+        self._next_slot = 0.0
+
+    def acquire(self) -> None:
+        with self._lock:
+            now = time.monotonic()
+            target = max(now, self._next_slot)
+            self._next_slot = target + self._interval
+        wait = target - now
+        if wait > 0:
+            time.sleep(wait)
+
+
 def default_run_id(now: datetime | None = None) -> str:
     current = now or datetime.now(timezone.utc)
     return current.strftime("%Y%m%dT%H%M%SZ")
@@ -24,7 +44,10 @@ def _evaluate_one(
     suite: SuiteConfig,
     case: Any,
     base: dict[str, Any],
+    limiter: _RateLimiter | None = None,
 ) -> dict[str, Any]:
+    if limiter is not None:
+        limiter.acquire()
     response = generate(
         model,
         case.system,
@@ -101,9 +124,15 @@ def run_evaluation(
     max_usd: float | None = None,
     seed: int = 1,
     workers: int = 1,
+    rpm: float | None = None,
 ) -> tuple[str, Path, int, int]:
     if workers < 1:
         raise ValueError("Rhaid cael o leiaf un gweithiwr")
+    if rpm is not None and rpm <= 0:
+        raise ValueError("Rhaid i --rpm fod yn fwy na sero")
+    limiters: dict[str, _RateLimiter] = (
+        {model.id: _RateLimiter(rpm) for model in models} if rpm is not None else {}
+    )
     actual_id = run_id or default_run_id()
     database_path = root / "runs" / f"{actual_id}.sqlite3"
     store = Storage(database_path)
@@ -118,6 +147,7 @@ def run_evaluation(
             "suites": [suite.id for suite in suites],
             "techiaith_revision": techiaith_revision,
             "workers": workers,
+            "rpm": rpm,
         },
     )
     completed = 0
@@ -180,7 +210,7 @@ def run_evaluation(
                 if cost_limit_reached():
                     raise RuntimeError(f"Cyrhaeddwyd y terfyn cost ${max_usd:.2f}")
                 try:
-                    record(_evaluate_one(model, suite, case, base))
+                    record(_evaluate_one(model, suite, case, base, limiters.get(model.id)))
                 except (ProviderError, RuntimeError, ValueError) as exc:
                     record(_error_result(base, exc))
         else:
@@ -195,7 +225,9 @@ def run_evaluation(
                             break
                         model, suite, case, base = tasks[next_task]
                         next_task += 1
-                        future = executor.submit(_evaluate_one, model, suite, case, base)
+                        future = executor.submit(
+                            _evaluate_one, model, suite, case, base, limiters.get(model.id)
+                        )
                         pending[future] = base
                     if not pending:
                         break

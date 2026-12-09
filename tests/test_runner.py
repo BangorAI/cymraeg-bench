@@ -46,6 +46,49 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual((completed, errors), (2, 0))
             self.assertTrue(database.exists())
 
+    def test_rpm_spaces_requests_per_model(self):
+        models = [
+            ModelConfig("m1", "Model 1", "openai_compatible", "m1", "UNUSED", "http://localhost/v1"),
+            ModelConfig("m2", "Model 2", "openai_compatible", "m2", "UNUSED", "http://localhost/v1"),
+        ]
+        suite = SuiteConfig("suite", "Suite", "local", "test", "exact", 2, "objective")
+        cases = [Case("c1", "s", "u1", "Y"), Case("c2", "s", "u2", "Y")]
+
+        def fake_generate(model, system, user, *, max_tokens):
+            return ProviderResponse("Y", model.api_model, 2, 1, 0.0, 5, "stop", {})
+
+        with tempfile.TemporaryDirectory() as directory:
+            with (
+                patch("aisteddfod_benchmarks.runner.load_cases", return_value=cases),
+                patch("aisteddfod_benchmarks.runner.generate", side_effect=fake_generate),
+                patch("aisteddfod_benchmarks.runner.time.monotonic", return_value=100.0),
+                patch("aisteddfod_benchmarks.runner.time.sleep") as sleep,
+            ):
+                _, _, completed, errors = run_evaluation(
+                    models=models,
+                    suites=[suite],
+                    root=Path(directory),
+                    techiaith_revision="rev",
+                    run_id="rpm-test",
+                    workers=1,
+                    rpm=10.0,
+                )
+        self.assertEqual((completed, errors), (4, 0))
+        # Each of the 2 models has 2 calls -> 1 sleep of 6.0s per model (2 total).
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [6.0, 6.0])
+
+    def test_non_positive_rpm_raises_value_error(self):
+        model = ModelConfig("m1", "Model 1", "openai_compatible", "m1", "UNUSED", "http://localhost/v1")
+        suite = SuiteConfig("suite", "Suite", "local", "test", "exact", 1, "objective")
+        with tempfile.TemporaryDirectory() as directory:
+            for bad_rpm in (0.0, -5.0):
+                with self.subTest(rpm=bad_rpm):
+                    with self.assertRaises(ValueError):
+                        run_evaluation(
+                            models=[model], suites=[suite], root=Path(directory),
+                            techiaith_revision="rev", run_id="bad-rpm", rpm=bad_rpm,
+                        )
+
 
 if __name__ == "__main__":
     unittest.main()

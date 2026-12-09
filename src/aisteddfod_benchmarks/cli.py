@@ -1,4 +1,4 @@
-from __future__ import annotations
+tomlfrom __future__ import annotations
 
 import argparse
 import json
@@ -104,6 +104,7 @@ def command_run(args: argparse.Namespace) -> int:
         max_usd=args.max_usd,
         seed=args.seed,
         workers=args.workers,
+        rpm=args.rpm,
     )
     print(f"Rhediad {run_id}: {completed} wedi cwblhau; {errors} gwall")
     print(path)
@@ -170,6 +171,11 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--max-usd", type=float)
     run.add_argument("--seed", type=int, default=1)
     run.add_argument("--workers", type=int, default=1)
+    run.add_argument(
+        "--rpm",
+        type=float,
+        help="Uchafswm ceisiadau fesul munud i bob model",
+    )
     run.add_argument("--run-id")
     run.set_defaults(func=command_run)
 
