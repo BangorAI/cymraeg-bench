@@ -12,6 +12,7 @@ from typing import Any, Callable
 from .config import ModelConfig
 
 _before_request: ContextVar[Callable[[], None] | None] = ContextVar("before_request", default=None)
+_follow_redirects: ContextVar[bool] = ContextVar("follow_redirects", default=True)
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -52,6 +53,9 @@ def _post_json(
         headers["User-Agent"] = "cymraeg-bench (+https://github.com/BangorAI/cymraeg-bench)"
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     retryable = {408, 409, 429, 500, 502, 503, 504}
+    open_request = urllib.request.urlopen
+    if not _follow_redirects.get():
+        open_request = urllib.request.build_opener(_NoRedirect()).open
     for attempt in range(attempts):
         request = urllib.request.Request(url, data=body, headers=headers, method="POST")
         before_request = _before_request.get()
@@ -59,8 +63,6 @@ def _post_json(
             before_request()
         started = time.monotonic()
         try:
-            limiter = getattr(before_request, "__self__", None)
-            open_request = urllib.request.build_opener(_NoRedirect()).open if getattr(limiter, "lite", False) else urllib.request.urlopen
             with open_request(request, timeout=timeout) as response:
                 parsed = json.loads(response.read().decode("utf-8"))
                 return parsed, round((time.monotonic() - started) * 1000)
@@ -108,11 +110,14 @@ def generate(
     *,
     max_tokens: int,
     before_request: Callable[[], None] | None = None,
+    follow_redirects: bool = True,
 ) -> ProviderResponse:
     token = _before_request.set(before_request)
+    redirect_token = _follow_redirects.set(follow_redirects)
     try:
         return _generate(model, system, user, max_tokens=max_tokens)
     finally:
+        _follow_redirects.reset(redirect_token)
         _before_request.reset(token)
 
 

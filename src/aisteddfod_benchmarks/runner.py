@@ -50,6 +50,8 @@ def _evaluate_one(
     limiter: _RateLimiter | None = None,
 ) -> dict[str, Any]:
     options = {"before_request": limiter.acquire} if limiter is not None else {}
+    if limiter is not None and limiter.lite:
+        options["follow_redirects"] = False
     response = generate(
         model,
         case.system,
@@ -141,6 +143,8 @@ def run_evaluation(
         raise ValueError("Lite requires a fresh run ID, one model and one worker")
     actual_id = ("lite-" + uuid4().hex) if lite else (run_id or default_run_id())
     database_path = root / "runs" / f"{actual_id}.sqlite3"
+    if run_id and run_id.startswith("lite-") and database_path.exists():
+        raise ValueError("Lite runs cannot be resumed")
     store = Storage(database_path)
     created = datetime.now(timezone.utc).isoformat()
     store.start_run(
