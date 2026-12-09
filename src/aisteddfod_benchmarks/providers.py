@@ -3,12 +3,15 @@ from __future__ import annotations
 import json
 import random
 import time
+from contextvars import ContextVar
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 
 from .config import ModelConfig
+
+_before_request: ContextVar[Callable[[], None] | None] = ContextVar("before_request", default=None)
 
 
 @dataclass
@@ -46,6 +49,9 @@ def _post_json(
     retryable = {408, 409, 429, 500, 502, 503, 504}
     for attempt in range(attempts):
         request = urllib.request.Request(url, data=body, headers=headers, method="POST")
+        before_request = _before_request.get()
+        if before_request is not None:
+            before_request()
         started = time.monotonic()
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
@@ -94,6 +100,17 @@ def generate(
     user: str,
     *,
     max_tokens: int,
+    before_request: Callable[[], None] | None = None,
+) -> ProviderResponse:
+    token = _before_request.set(before_request)
+    try:
+        return _generate(model, system, user, max_tokens=max_tokens)
+    finally:
+        _before_request.reset(token)
+
+
+def _generate(
+    model: ModelConfig, system: str, user: str, *, max_tokens: int
 ) -> ProviderResponse:
     key = _require_key(model)
     effective_max_tokens = max(max_tokens, model.min_output_tokens or 0)

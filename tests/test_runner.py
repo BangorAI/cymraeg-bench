@@ -54,7 +54,9 @@ class RunnerTests(unittest.TestCase):
         suite = SuiteConfig("suite", "Suite", "local", "test", "exact", 2, "objective")
         cases = [Case("c1", "s", "u1", "Y"), Case("c2", "s", "u2", "Y")]
 
-        def fake_generate(model, system, user, *, max_tokens):
+        def fake_generate(model, system, user, *, max_tokens, before_request=None):
+            if before_request:
+                before_request()
             return ProviderResponse("Y", model.api_model, 2, 1, 0.0, 5, "stop", {})
 
         with tempfile.TemporaryDirectory() as directory:
@@ -81,7 +83,7 @@ class RunnerTests(unittest.TestCase):
         model = ModelConfig("m1", "Model 1", "openai_compatible", "m1", "UNUSED", "http://localhost/v1")
         suite = SuiteConfig("suite", "Suite", "local", "test", "exact", 1, "objective")
         with tempfile.TemporaryDirectory() as directory:
-            for bad_rpm in (0.0, -5.0):
+            for bad_rpm in (0.0, -5.0, float("nan"), float("inf")):
                 with self.subTest(rpm=bad_rpm):
                     with self.assertRaises(ValueError):
                         run_evaluation(

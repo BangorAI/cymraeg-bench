@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
@@ -18,20 +19,16 @@ from .storage import Storage
 
 class _RateLimiter:
     def __init__(self, rpm: float) -> None:
-        if rpm <= 0:
-            raise ValueError("Rhaid i'r terfyn ceisiadau fod yn fwy na sero")
         self._interval = 60.0 / rpm
         self._lock = threading.Lock()
         self._next_slot = 0.0
 
     def acquire(self) -> None:
         with self._lock:
-            now = time.monotonic()
-            target = max(now, self._next_slot)
-            self._next_slot = target + self._interval
-        wait = target - now
-        if wait > 0:
-            time.sleep(wait)
+            wait = self._next_slot - time.monotonic()
+            if wait > 0:
+                time.sleep(wait)
+            self._next_slot = time.monotonic() + self._interval
 
 
 def default_run_id(now: datetime | None = None) -> str:
@@ -46,13 +43,13 @@ def _evaluate_one(
     base: dict[str, Any],
     limiter: _RateLimiter | None = None,
 ) -> dict[str, Any]:
-    if limiter is not None:
-        limiter.acquire()
+    options = {"before_request": limiter.acquire} if limiter is not None else {}
     response = generate(
         model,
         case.system,
         case.user,
         max_tokens=suite.max_tokens,
+        **options,
     )
     refused = response.stop_reason == "refusal"
     if refused:
@@ -128,7 +125,7 @@ def run_evaluation(
 ) -> tuple[str, Path, int, int]:
     if workers < 1:
         raise ValueError("Rhaid cael o leiaf un gweithiwr")
-    if rpm is not None and rpm <= 0:
+    if rpm is not None and (not math.isfinite(rpm) or rpm <= 0):
         raise ValueError("Rhaid i --rpm fod yn fwy na sero")
     limiters: dict[str, _RateLimiter] = (
         {model.id: _RateLimiter(rpm) for model in models} if rpm is not None else {}
