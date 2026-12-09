@@ -20,6 +20,14 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+class _RateLimitedRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        request = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if request is not None:
+            _before_request.get()()
+        return request
+
+
 @dataclass
 class ProviderResponse:
     text: str
@@ -56,6 +64,8 @@ def _post_json(
     open_request = urllib.request.urlopen
     if not _follow_redirects.get():
         open_request = urllib.request.build_opener(_NoRedirect()).open
+    elif _before_request.get() is not None:
+        open_request = urllib.request.build_opener(_RateLimitedRedirect()).open
     for attempt in range(attempts):
         request = urllib.request.Request(url, data=body, headers=headers, method="POST")
         before_request = _before_request.get()

@@ -36,8 +36,9 @@ class RunnerTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             with (patch("aisteddfod_benchmarks.runner.load_cases", return_value=cases),
-                  patch("aisteddfod_benchmarks.providers.urllib.request.urlopen", side_effect=send),
+                  patch("aisteddfod_benchmarks.providers.urllib.request.build_opener") as opener,
                   patch("aisteddfod_benchmarks.providers.random.random", return_value=0)):
+                opener.return_value.open.side_effect = send
                 _, _, completed, errors = run_evaluation(
                     models=[model], suites=[suite], root=Path(directory),
                     techiaith_revision="rev", workers=4, rpm=1200,
