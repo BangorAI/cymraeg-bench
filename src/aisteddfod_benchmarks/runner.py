@@ -1,17 +1,40 @@
 from __future__ import annotations
 
 import json
+import math
+import threading
+import time
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
+from uuid import uuid4
 
 from .config import ModelConfig, SuiteConfig
 from .datasets import load_cases
 from .providers import ProviderError, generate
 from .scoring import score_prediction
 from .storage import Storage
+
+
+class _RateLimiter:
+    def __init__(self, rpm: float, lite: bool = False) -> None:
+        self._interval = 60.0 / rpm
+        self.lite = lite
+        self.attempts = 0
+        self._lock = threading.Lock()
+        self._next_slot = 0.0
+
+    def acquire(self) -> None:
+        with self._lock:
+            if self.lite and self.attempts >= 199:
+                raise RuntimeError("Lite: cyrhaeddwyd terfyn 199 ymgais")
+            wait = self._next_slot - time.monotonic()
+            if wait > 0:
+                time.sleep(wait)
+            self._next_slot = time.monotonic() + self._interval
+            self.attempts += 1
 
 
 def default_run_id(now: datetime | None = None) -> str:
@@ -24,12 +47,17 @@ def _evaluate_one(
     suite: SuiteConfig,
     case: Any,
     base: dict[str, Any],
+    limiter: _RateLimiter | None = None,
 ) -> dict[str, Any]:
+    options = {"before_request": limiter.acquire} if limiter is not None else {}
+    if limiter is not None and limiter.lite:
+        options["follow_redirects"] = False
     response = generate(
         model,
         case.system,
         case.user,
         max_tokens=suite.max_tokens,
+        **options,
     )
     refused = response.stop_reason == "refusal"
     if refused:
@@ -101,11 +129,22 @@ def run_evaluation(
     max_usd: float | None = None,
     seed: int = 1,
     workers: int = 1,
+    rpm: float | None = None,
+    lite: bool = False,
 ) -> tuple[str, Path, int, int]:
     if workers < 1:
         raise ValueError("Rhaid cael o leiaf un gweithiwr")
-    actual_id = run_id or default_run_id()
+    if rpm is not None and (not math.isfinite(rpm) or rpm <= 0):
+        raise ValueError("Rhaid i --rpm fod yn fwy na sero")
+    limiters: dict[str, _RateLimiter] = (
+        {model.id: _RateLimiter(rpm, lite) for model in models} if rpm is not None else {}
+    )
+    if lite and (run_id is not None or workers != 1 or rpm is None or len(models) != 1):
+        raise ValueError("Lite requires a fresh run ID, one model and one worker")
+    actual_id = ("lite-" + uuid4().hex) if lite else (run_id or default_run_id())
     database_path = root / "runs" / f"{actual_id}.sqlite3"
+    if run_id and run_id.startswith("lite-") and database_path.exists():
+        raise ValueError("Lite runs cannot be resumed")
     store = Storage(database_path)
     created = datetime.now(timezone.utc).isoformat()
     store.start_run(
@@ -118,6 +157,8 @@ def run_evaluation(
             "suites": [suite.id for suite in suites],
             "techiaith_revision": techiaith_revision,
             "workers": workers,
+            "rpm": rpm,
+            "lite": lite,
         },
     )
     completed = 0
@@ -177,10 +218,13 @@ def run_evaluation(
 
         if workers == 1:
             for model, suite, case, base in tasks:
+                if lite and limiters[model.id].attempts >= 199:
+                    errors += 1
+                    break
                 if cost_limit_reached():
                     raise RuntimeError(f"Cyrhaeddwyd y terfyn cost ${max_usd:.2f}")
                 try:
-                    record(_evaluate_one(model, suite, case, base))
+                    record(_evaluate_one(model, suite, case, base, limiters.get(model.id)))
                 except (ProviderError, RuntimeError, ValueError) as exc:
                     record(_error_result(base, exc))
         else:
@@ -195,7 +239,9 @@ def run_evaluation(
                             break
                         model, suite, case, base = tasks[next_task]
                         next_task += 1
-                        future = executor.submit(_evaluate_one, model, suite, case, base)
+                        future = executor.submit(
+                            _evaluate_one, model, suite, case, base, limiters.get(model.id)
+                        )
                         pending[future] = base
                     if not pending:
                         break
@@ -209,7 +255,14 @@ def run_evaluation(
                         limit_hit = True
             if limit_hit and next_task < len(tasks):
                 raise RuntimeError(f"Cyrhaeddwyd y terfyn cost ${max_usd:.2f}")
-        store.finish_run(actual_id, "completed" if not errors else "completed_with_errors")
+        if lite:
+            attempts = next(iter(limiters.values())).attempts
+            store.connection.execute(
+                "UPDATE runs SET metadata_json = json_set(metadata_json, '$.attempts', ?) WHERE run_id = ?",
+                (attempts, actual_id),
+            )
+            print(f"Lite: {attempts} ymgais HTTP")
+        store.finish_run(actual_id, "completed" if not errors and processed == total else "completed_with_errors")
     except BaseException:
         store.finish_run(actual_id, "interrupted")
         raise
