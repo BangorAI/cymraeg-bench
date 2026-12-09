@@ -72,7 +72,9 @@ def command_validate(args: argparse.Namespace) -> int:
 def command_plan(args: argparse.Namespace) -> int:
     if args.lite:
         if args.models or args.suites or args.max_cases is not None:
-            raise ValueError("--lite does not accept model, suite or case overrides")
+            raise ValueError(
+                "--lite does not currently accept model, suite or case overrides."
+            )
         args.models, args.max_cases = "gemini-3.5-flash-lite", 7
     models, suites, _ = _catalog(args.config_dir)
     selected_models = select_models(models, _ids(args.models))

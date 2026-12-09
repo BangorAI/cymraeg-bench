@@ -46,6 +46,17 @@ Mae `uv` yn rheoli Python 3.11, `.venv`, y dibyniaethau a `uv.lock`. Mae
 `pyproject.toml`; mae `--env-file .env` yn llwytho'r allweddi heb eu cadw yn y
 gronfa ganlyniadau. Gellir defnyddio rheolwr cyfrinachau yn lle `.env`.
 
+### Modd Lite
+
+Mae modd Lite yn gadael i chi redeg meincnod llai i helpu profi modelau ar gynlluniau haen am ddim. Rwan, mae Lite yn defnyddio Gemini 3.5 Flash-Lite i brofi hyd at 7 achos penderfynedig o bob cyfres.
+
+Defnyddiwch `plan` i gael rhagolwg o nifer y galwadau model heb ddefnyddio'r API. I redeg y profion, defnyddiwch y cod canlynol.
+
+```bash
+uv run --locked cymraeg-bench plan --lite
+uv run --locked --env-file .env cymraeg-bench run --lite
+```
+
 ### Llwybro
 
 - `OPENAI_API_KEY`: GPT-5.6 Sol drwy `POST /v1/responses`.
@@ -198,6 +209,18 @@ uv run --locked --env-file .env cymraeg-bench ccc-report runs/<run-id>.sqlite3
 refuses to run if the lockfile does not match `pyproject.toml`; `--env-file
 .env` loads the keys without storing them in the results database. A secrets
 manager can be used instead of `.env`.
+
+### Lite mode
+
+Lite mode allows for the execution of a reduced benchmark to support testing of models on free-tier plans. Lite currently uses Gemini 3.5 Flash-Lite to test up to seven cases from each suite.
+
+Use `plan` to preview the number of model calls without using the API. To run
+the tests use the following code.
+
+```bash
+uv run --locked cymraeg-bench plan --lite
+uv run --locked --env-file .env cymraeg-bench run --lite
+```
 
 ### Routing
 
