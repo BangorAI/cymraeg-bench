@@ -1,5 +1,8 @@
 import tempfile
+import io
+import time
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest.mock import patch
 
@@ -10,6 +13,30 @@ from aisteddfod_benchmarks.runner import run_evaluation
 
 
 class RunnerTests(unittest.TestCase):
+    def test_parallel_rpm_limits_http_attempts_including_retries(self):
+        model = ModelConfig("m", "Model", "openai_compatible", "m", "UNUSED", "http://localhost/v1")
+        suite = SuiteConfig("suite", "Suite", "local", "test", "exact", 4, "objective")
+        cases = [Case(str(i), "system", "user", "Y") for i in range(4)]
+        starts = []
+
+        def send(request, *, timeout):
+            starts.append(time.monotonic())
+            if len(starts) == 1:
+                raise urllib.error.HTTPError(request.full_url, 429, "limit", {"Retry-After": "0"}, io.BytesIO(b"{}"))
+            return io.BytesIO(b'{"choices":[{"message":{"content":"Y"},"finish_reason":"stop"}]}')
+
+        with tempfile.TemporaryDirectory() as directory:
+            with (patch("aisteddfod_benchmarks.runner.load_cases", return_value=cases),
+                  patch("aisteddfod_benchmarks.providers.urllib.request.urlopen", side_effect=send),
+                  patch("aisteddfod_benchmarks.providers.random.random", return_value=0)):
+                _, _, completed, errors = run_evaluation(
+                    models=[model], suites=[suite], root=Path(directory),
+                    techiaith_revision="rev", workers=4, rpm=1200,
+                )
+        self.assertEqual((completed, errors), (4, 0))
+        self.assertEqual(len(starts), 5)
+        self.assertTrue(all(later - earlier >= 0.045 for earlier, later in zip(starts, starts[1:])))
+
     def test_parallel_workers_write_checkpoints_in_main_thread(self):
         models = [
             ModelConfig(
