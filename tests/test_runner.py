@@ -9,10 +9,19 @@ from unittest.mock import patch
 from aisteddfod_benchmarks.config import ModelConfig, SuiteConfig
 from aisteddfod_benchmarks.datasets import Case
 from aisteddfod_benchmarks.providers import ProviderResponse
-from aisteddfod_benchmarks.runner import run_evaluation
+from aisteddfod_benchmarks.runner import _RateLimiter, run_evaluation
 
 
 class RunnerTests(unittest.TestCase):
+    def test_lite_attempt_limit(self):
+        limiter = _RateLimiter(9, lite=True)
+        with patch("aisteddfod_benchmarks.runner.time.monotonic", return_value=0), patch("aisteddfod_benchmarks.runner.time.sleep"):
+            for _ in range(199):
+                limiter.acquire()
+            with self.assertRaises(RuntimeError):
+                limiter.acquire()
+        self.assertEqual(limiter.attempts, 199)
+
     def test_parallel_rpm_limits_http_attempts_including_retries(self):
         model = ModelConfig("m", "Model", "openai_compatible", "m", "UNUSED", "http://localhost/v1")
         suite = SuiteConfig("suite", "Suite", "local", "test", "exact", 4, "objective")

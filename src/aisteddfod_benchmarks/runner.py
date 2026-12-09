@@ -9,6 +9,7 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
+from uuid import uuid4
 
 from .config import ModelConfig, SuiteConfig
 from .datasets import load_cases
@@ -18,17 +19,22 @@ from .storage import Storage
 
 
 class _RateLimiter:
-    def __init__(self, rpm: float) -> None:
+    def __init__(self, rpm: float, lite: bool = False) -> None:
         self._interval = 60.0 / rpm
+        self.lite = lite
+        self.attempts = 0
         self._lock = threading.Lock()
         self._next_slot = 0.0
 
     def acquire(self) -> None:
         with self._lock:
+            if self.lite and self.attempts >= 199:
+                raise RuntimeError("Lite: cyrhaeddwyd terfyn 199 ymgais")
             wait = self._next_slot - time.monotonic()
             if wait > 0:
                 time.sleep(wait)
             self._next_slot = time.monotonic() + self._interval
+            self.attempts += 1
 
 
 def default_run_id(now: datetime | None = None) -> str:
@@ -122,15 +128,18 @@ def run_evaluation(
     seed: int = 1,
     workers: int = 1,
     rpm: float | None = None,
+    lite: bool = False,
 ) -> tuple[str, Path, int, int]:
     if workers < 1:
         raise ValueError("Rhaid cael o leiaf un gweithiwr")
     if rpm is not None and (not math.isfinite(rpm) or rpm <= 0):
         raise ValueError("Rhaid i --rpm fod yn fwy na sero")
     limiters: dict[str, _RateLimiter] = (
-        {model.id: _RateLimiter(rpm) for model in models} if rpm is not None else {}
+        {model.id: _RateLimiter(rpm, lite) for model in models} if rpm is not None else {}
     )
-    actual_id = run_id or default_run_id()
+    if lite and (run_id is not None or workers != 1 or rpm is None or len(models) != 1):
+        raise ValueError("Lite requires a fresh run ID, one model and one worker")
+    actual_id = ("lite-" + uuid4().hex) if lite else (run_id or default_run_id())
     database_path = root / "runs" / f"{actual_id}.sqlite3"
     store = Storage(database_path)
     created = datetime.now(timezone.utc).isoformat()
@@ -145,6 +154,7 @@ def run_evaluation(
             "techiaith_revision": techiaith_revision,
             "workers": workers,
             "rpm": rpm,
+            "lite": lite,
         },
     )
     completed = 0
@@ -204,6 +214,9 @@ def run_evaluation(
 
         if workers == 1:
             for model, suite, case, base in tasks:
+                if lite and limiters[model.id].attempts >= 199:
+                    errors += 1
+                    break
                 if cost_limit_reached():
                     raise RuntimeError(f"Cyrhaeddwyd y terfyn cost ${max_usd:.2f}")
                 try:
@@ -238,7 +251,14 @@ def run_evaluation(
                         limit_hit = True
             if limit_hit and next_task < len(tasks):
                 raise RuntimeError(f"Cyrhaeddwyd y terfyn cost ${max_usd:.2f}")
-        store.finish_run(actual_id, "completed" if not errors else "completed_with_errors")
+        if lite:
+            attempts = next(iter(limiters.values())).attempts
+            store.connection.execute(
+                "UPDATE runs SET metadata_json = json_set(metadata_json, '$.attempts', ?) WHERE run_id = ?",
+                (attempts, actual_id),
+            )
+            print(f"Lite: {attempts} ymgais HTTP")
+        store.finish_run(actual_id, "completed" if not errors and processed == total else "completed_with_errors")
     except BaseException:
         store.finish_run(actual_id, "interrupted")
         raise

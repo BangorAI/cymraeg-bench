@@ -14,6 +14,11 @@ from .config import ModelConfig
 _before_request: ContextVar[Callable[[], None] | None] = ContextVar("before_request", default=None)
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 @dataclass
 class ProviderResponse:
     text: str
@@ -54,7 +59,9 @@ def _post_json(
             before_request()
         started = time.monotonic()
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            limiter = getattr(before_request, "__self__", None)
+            open_request = urllib.request.build_opener(_NoRedirect()).open if getattr(limiter, "lite", False) else urllib.request.urlopen
+            with open_request(request, timeout=timeout) as response:
                 parsed = json.loads(response.read().decode("utf-8"))
                 return parsed, round((time.monotonic() - started) * 1000)
         except urllib.error.HTTPError as exc:
