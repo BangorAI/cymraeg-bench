@@ -2,6 +2,9 @@ import io
 import json
 import os
 import unittest
+import urllib.error
+import urllib.response
+from email.message import Message
 from unittest.mock import patch
 
 from aisteddfod_benchmarks.config import ModelConfig
@@ -17,6 +20,48 @@ def model(provider: str, **kwargs) -> ModelConfig:
 
 
 class ProviderTests(unittest.TestCase):
+    def test_retry_acquires_a_slot_for_each_http_attempt(self):
+        error = urllib.error.HTTPError('https://example.test', 429, 'limit',
+                                       {'Retry-After': '2'}, io.BytesIO(b'{}'))
+        response = io.BytesIO(b'{"choices":[{"message":{"content":"Y"},"finish_reason":"stop"}]}')
+        events = []
+        def send(*args, **kwargs):
+            events.append('http')
+            if events.count('http') == 1:
+                raise error
+            return response
+        with (patch.dict(os.environ, {'KEY': 'secret'}),
+              patch.object(providers.urllib.request, 'build_opener') as opener,
+              patch.object(providers.time, 'sleep', side_effect=lambda delay: events.append(delay)),
+              patch.object(providers.random, 'random', return_value=0)):
+            opener.return_value.open.side_effect = send
+            providers.generate(model('openai_compatible'), 's', 'u', max_tokens=8,
+                               before_request=lambda: events.append('slot'))
+        self.assertEqual(events, ['slot', 'http', 2, 'slot', 'http'])
+
+    def test_redirect_acquires_another_slot(self):
+        events = []
+
+        def transport(handler, request):
+            method = request.get_method()
+            events.append(method)
+            headers = Message()
+            status = 200
+            body = b'{"choices":[{"message":{"content":"Y"},"finish_reason":"stop"}]}'
+            if method == "POST":
+                status = 302
+                headers["Location"] = "/response"
+                body = b""
+            response = urllib.response.addinfourl(io.BytesIO(body), headers, request.full_url, status)
+            response.msg = "Test"
+            return response
+
+        with (patch.dict(os.environ, {"KEY": "secret"}),
+              patch.object(providers.urllib.request.HTTPSHandler, "https_open", transport)):
+            providers.generate(model("openai_compatible"), "s", "u", max_tokens=8,
+                               before_request=lambda: events.append("slot"))
+        self.assertEqual(events, ["slot", "POST", "slot", "GET"])
+
     def test_post_json_sends_user_agent_on_every_attempt(self):
         headers = {"Authorization": "Bearer test", "Content-Type": "application/json"}
         payload = {"message": "Cymraeg: ŵ"}

@@ -70,6 +70,12 @@ def command_validate(args: argparse.Namespace) -> int:
 
 
 def command_plan(args: argparse.Namespace) -> int:
+    if args.lite:
+        if args.models or args.suites or args.max_cases is not None:
+            raise ValueError(
+                "--lite does not currently accept model, suite or case overrides."
+            )
+        args.models, args.max_cases = "gemini-3.5-flash-lite", 7
     models, suites, _ = _catalog(args.config_dir)
     selected_models = select_models(models, _ids(args.models))
     selected_suites = select_suites(suites, _ids(args.suites))
@@ -79,11 +85,22 @@ def command_plan(args: argparse.Namespace) -> int:
     for suite_id, calls in rows:
         print(f"  {suite_id:<36} {calls:>9,} galwad")
     print(f"Cyfanswm: {total:,} galwad fodel")
+    if args.lite:
+        print("Lite: uchafswm 199 ymgais HTTP")
     print("Nid oes galwad API wedi'i gwneud.")
     return 0
 
 
 def command_run(args: argparse.Namespace) -> int:
+    if args.lite:
+        if args.models or args.suites or args.max_cases is not None or args.seed != 1 or args.workers != 1 or args.run_id:
+            raise ValueError("--lite uses fixed model, suites, sample, seed and one worker with a fresh run ID")
+        if args.rpm is not None and args.rpm > 9:
+            raise ValueError("--lite allows at most 9 RPM")
+        if not os.getenv("GEMINI_API_KEY"):
+            raise ValueError("GEMINI_API_KEY ar goll")
+        args.models, args.max_cases = "gemini-3.5-flash-lite", 7
+        args.rpm = args.rpm if args.rpm is not None else 9
     models, suites, revision = _catalog(args.config_dir)
     selected_models = select_models(models, _ids(args.models))
     selected_suites = select_suites(suites, _ids(args.suites))
@@ -104,6 +121,8 @@ def command_run(args: argparse.Namespace) -> int:
         max_usd=args.max_usd,
         seed=args.seed,
         workers=args.workers,
+        rpm=args.rpm,
+        lite=args.lite,
     )
     print(f"Rhediad {run_id}: {completed} wedi cwblhau; {errors} gwall")
     print(path)
@@ -161,6 +180,7 @@ def build_parser() -> argparse.ArgumentParser:
     plan.add_argument("--models", help="IDs wedi'u gwahanu â choma")
     plan.add_argument("--suites", help="IDs wedi'u gwahanu â choma")
     plan.add_argument("--max-cases", type=int)
+    plan.add_argument("--lite", action="store_true")
     plan.set_defaults(func=command_plan)
 
     run = subparsers.add_parser("run", help="Rhedeg a chadw checkpoint SQLite")
@@ -170,7 +190,13 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--max-usd", type=float)
     run.add_argument("--seed", type=int, default=1)
     run.add_argument("--workers", type=int, default=1)
+    run.add_argument(
+        "--rpm",
+        type=float,
+        help="Uchafswm ceisiadau fesul munud i bob model",
+    )
     run.add_argument("--run-id")
+    run.add_argument("--lite", action="store_true")
     run.set_defaults(func=command_run)
 
     report = subparsers.add_parser("report", help="Creu crynodebau Markdown a CSV")

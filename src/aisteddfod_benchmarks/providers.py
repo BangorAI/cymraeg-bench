@@ -3,12 +3,29 @@ from __future__ import annotations
 import json
 import random
 import time
+from contextvars import ContextVar
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 
 from .config import ModelConfig
+
+_before_request: ContextVar[Callable[[], None] | None] = ContextVar("before_request", default=None)
+_follow_redirects: ContextVar[bool] = ContextVar("follow_redirects", default=True)
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+class _RateLimitedRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        request = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if request is not None:
+            _before_request.get()()
+        return request
 
 
 @dataclass
@@ -44,11 +61,19 @@ def _post_json(
         headers["User-Agent"] = "cymraeg-bench (+https://github.com/BangorAI/cymraeg-bench)"
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     retryable = {408, 409, 429, 500, 502, 503, 504}
+    open_request = urllib.request.urlopen
+    if not _follow_redirects.get():
+        open_request = urllib.request.build_opener(_NoRedirect()).open
+    elif _before_request.get() is not None:
+        open_request = urllib.request.build_opener(_RateLimitedRedirect()).open
     for attempt in range(attempts):
         request = urllib.request.Request(url, data=body, headers=headers, method="POST")
+        before_request = _before_request.get()
+        if before_request is not None:
+            before_request()
         started = time.monotonic()
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            with open_request(request, timeout=timeout) as response:
                 parsed = json.loads(response.read().decode("utf-8"))
                 return parsed, round((time.monotonic() - started) * 1000)
         except urllib.error.HTTPError as exc:
@@ -94,6 +119,20 @@ def generate(
     user: str,
     *,
     max_tokens: int,
+    before_request: Callable[[], None] | None = None,
+    follow_redirects: bool = True,
+) -> ProviderResponse:
+    token = _before_request.set(before_request)
+    redirect_token = _follow_redirects.set(follow_redirects)
+    try:
+        return _generate(model, system, user, max_tokens=max_tokens)
+    finally:
+        _follow_redirects.reset(redirect_token)
+        _before_request.reset(token)
+
+
+def _generate(
+    model: ModelConfig, system: str, user: str, *, max_tokens: int
 ) -> ProviderResponse:
     key = _require_key(model)
     effective_max_tokens = max(max_tokens, model.min_output_tokens or 0)

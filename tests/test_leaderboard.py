@@ -13,6 +13,26 @@ from aisteddfod_benchmarks.storage import Storage
 
 
 class LeaderboardTests(unittest.TestCase):
+    def test_lite_does_not_write_leaderboard_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            database = root / "lite.sqlite3"
+            store = Storage(database)
+            store.start_run("lite", "2026-08-05", 1, 7, {"lite": True})
+            store.finish_run("lite", "completed")
+            store.close()
+            output = root / "results"
+            with self.assertRaisesRegex(RuntimeError, "Lite"):
+                build_leaderboard(database, output)
+            self.assertFalse(output.exists())
+            output.mkdir()
+            existing = output / "suite-scores.csv"
+            existing.write_text("existing")
+            with self.assertRaisesRegex(RuntimeError, "Lite"):
+                build_leaderboard(database, output)
+            self.assertEqual(existing.read_text(), "existing")
+            self.assertFalse((output / "suite-scores.md").exists())
+
     def test_builds_ranked_public_results(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

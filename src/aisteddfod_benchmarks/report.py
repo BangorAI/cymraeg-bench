@@ -42,6 +42,8 @@ def build_report(database: Path, markdown: Path | None = None, csv_path: Path | 
                   cost_usd, input_tokens, output_tokens
            FROM results ORDER BY model_id, suite_id, case_id, repetition"""
     ).fetchall()
+    run = connection.execute("SELECT metadata_json FROM runs LIMIT 1").fetchone()
+    lite = bool(run and json.loads(run["metadata_json"]).get("lite"))
     grouped: dict[tuple[str, str, str], list[sqlite3.Row]] = defaultdict(list)
     for row in rows:
         grouped[(row["model_id"], row["suite_id"], row["scorer"])].append(row)
@@ -94,7 +96,7 @@ def build_report(database: Path, markdown: Path | None = None, csv_path: Path | 
         writer.writeheader()
         writer.writerows(summary)
     lines = [
-        "# Adroddiad AIsteddfod",
+        "# Adroddiad AIsteddfod Lite" if lite else "# Adroddiad AIsteddfod",
         "",
         "| Model | Set | Mesur | Sgôr | N | Annilys | Gwallau | Cost USD |",
         "|---|---|---|---:|---:|---:|---:|---:|",
@@ -176,12 +178,6 @@ def build_leaderboard(
     output_dir: Path,
     final_models: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    output_dir.mkdir(parents=True, exist_ok=True)
-    summary = build_report(
-        database,
-        output_dir / "suite-scores.md",
-        output_dir / "suite-scores.csv",
-    )
     connection = sqlite3.connect(database)
     connection.row_factory = sqlite3.Row
     run = connection.execute(
@@ -190,6 +186,10 @@ def build_leaderboard(
     if run is None:
         connection.close()
         raise RuntimeError("Nid oes cofnod rhediad yn y gronfa ddata")
+    metadata = json.loads(run["metadata_json"])
+    if metadata.get("lite"):
+        connection.close()
+        raise RuntimeError("Nid yw rhediad Lite yn sgorfwrdd v0.1")
     if run["status"] != "completed":
         connection.close()
         raise RuntimeError(
@@ -216,7 +216,12 @@ def build_leaderboard(
     }
     connection.close()
 
-    metadata = json.loads(run["metadata_json"])
+    output_dir.mkdir(parents=True, exist_ok=True)
+    summary = build_report(
+        database,
+        output_dir / "suite-scores.md",
+        output_dir / "suite-scores.csv",
+    )
     labels = {item["id"]: item.get("label", item["id"]) for item in metadata.get("models", [])}
     catalog_models = final_models or metadata.get("models", [])
     published_models = [
